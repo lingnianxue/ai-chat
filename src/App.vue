@@ -14,12 +14,22 @@
 
     <!-- 输入框 -->
     <div class="input-container">
-      <textarea
+      <!-- <textarea
         v-model="input"
         @keydown.enter.prevent="handleEnter"
         placeholder="输入消息..."
+      ></textarea> -->
+      <textarea
+        v-model="input"
+        @keydown.enter.prevent="handleEnter"
+        :disabled="isSending"
+        placeholder="输入消息..."
       ></textarea>
-      <button @click="send">发送</button>
+      <div v-if="errorMsg" class="error-tip">{{ errorMsg }}</div>
+      <!-- <button @click="send">发送</button> -->
+      <button @click="send" :disabled="isSending || !input.trim()">
+        {{ isSending ? "发送中..." : "发送" }}
+      </button>
     </div>
   </div>
 </template>
@@ -29,11 +39,13 @@ import { ref, nextTick } from "vue"
 import MarkdownIt from "markdown-it"
 import hljs from "highlight.js"
 import "highlight.js/styles/github-dark.css"
-
+const isSending = ref(false)
+const errorMsg = ref("")
+const controller = ref(null)
 const input = ref("")
 const messages = ref([])
 const md = new MarkdownIt({
-  html: true,
+  html: false,
   linkify: true,
   typographer: true,
   highlight: function (str, lang) {
@@ -56,50 +68,68 @@ function renderMarkdown(text) {
 
 // 支持 Shift+Enter 换行，Enter 发送
 function handleEnter(e) {
-  if (e.shiftKey) return // Shift+Enter换行
+  if (e.shiftKey || isSending.value) return // Shift+Enter换行
   send()
 }
 
 // 发送消息
 async function send() {
-  if (!input.value.trim()) return
+  if (!input.value.trim() || isSending.value) return
+  isSending.value = true
+  errorMsg.value = ""
 
   // 用户消息
   messages.value.push({ role: "user", content: input.value })
-  // AI消息占位
   messages.value.push({ role: "assistant", content: "" })
 
   const aiIndex = messages.value.length - 1
-  const sendMessages = messages.value.slice(-20)
-  const userInput = input.value
+  const sendMessages = messages.value
+    .slice(0, -1)
+    .filter((m) => m.content && m.content.trim())
+    .slice(-20)
+
   input.value = ""
 
-  // 自动滚动到底部
   await nextTick()
   msgContainer.value.scrollTop = msgContainer.value.scrollHeight
 
-  // 发送给后端
   const API_URL =
-  import.meta.env.MODE === "development"
-    ? "http://localhost:3000/chat"
-    : "/api/chat"
-  const res = await fetch(API_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages: sendMessages })
-  })
+    import.meta.env.MODE === "development"
+      ? "http://localhost:3000/chat"
+      : "/api/chat"
 
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder("utf-8")
+  try {
+    const res = await fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: sendMessages })
+    })
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    const chunk = decoder.decode(value, { stream: true })
-    messages.value[aiIndex].content += chunk
+    if (!res.ok) {
+      throw new Error(`请求失败（${res.status}）`)
+    }
+    if (!res.body) {
+      throw new Error("服务端没有返回可读数据流")
+    }
 
-    await nextTick()
-    msgContainer.value.scrollTop = msgContainer.value.scrollHeight
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder("utf-8")
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const chunk = decoder.decode(value, { stream: true })
+      messages.value[aiIndex].content += chunk
+
+      await nextTick()
+      msgContainer.value.scrollTop = msgContainer.value.scrollHeight
+    }
+  } catch (err) {
+    errorMsg.value = err?.message || "请求失败，请稍后重试"
+    console.error("send error:", err)
+  } finally {
+    isSending.value = false
+    controller.value = null
   }
 }
 </script>
@@ -107,7 +137,7 @@ async function send() {
 <style>
 /* 容器 */
 .chat-container {
-  max-width: 800px;
+  width: 800px;
   height: 80vh;
   margin: 40px auto;
   display: flex;
@@ -144,7 +174,7 @@ async function send() {
 }
 
 .bubble {
-  max-width: 70%;
+  /* max-width: 70%; */
   padding: 4px 6px;
   border-radius: 20px;
   word-break: break-word;
@@ -161,42 +191,71 @@ async function send() {
   color: #111827;
   border-bottom-left-radius: 0;
   text-align: left;
-   text-indent: 2em;
+  width: 100%;
 }
 
 /* 输入框 */
+/* 输入区容器 */
 .input-container {
   display: flex;
-  padding: 10px;
-  border-top: 1px solid #ddd;
-  background-color: white;
+  gap: 10px;
+  padding: 12px;
+  border-top: 1px solid #e5e7eb;
+  background: #fff;
+  align-items: center;
 }
 
+/* 输入框 */
 .input-container textarea {
   flex: 1;
-  padding: 10px 15px;
-  border-radius: 20px;
-  border: 1px solid #ccc;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid #d1d5db;
+  background: #f9fafb;
   resize: none;
-  min-height: 50px;
-  max-height: 150px;
+  min-height: 52px;
+  max-height: 160px;
   outline: none;
   font-size: 14px;
+  line-height: 1.5;
+  transition: all 0.2s ease;
 }
 
+.input-container textarea:focus {
+  border-color: #6366f1;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+}
+
+/* 发送按钮 */
 .input-container button {
-  margin-left: 10px;
-  padding: 2px 6px;
-  border-radius: 20px;
+  height: 52px;
+  min-width: 88px;
+  padding: 0 18px;
+  border-radius: 14px;
   border: none;
-  background-color: #4f46e5;
-  color: white;
+  background: linear-gradient(135deg, #6366f1, #4f46e5);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
   cursor: pointer;
-  transition: 0.2s;
+  transition: transform 0.15s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+  box-shadow: 0 6px 14px rgba(79, 70, 229, 0.25);
 }
 
-.input-container button:hover {
-  background-color: #4338ca;
+.input-container button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 18px rgba(79, 70, 229, 0.32);
+}
+
+.input-container button:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.input-container button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 
 /* Markdown 样式 */
